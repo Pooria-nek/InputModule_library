@@ -71,8 +71,17 @@ public:
 
     void process(const BusproFrame &frame);
 
+    struct FunctionPacket
+    {
+        uint16_t oprCode;
+        uint16_t dstAddress;
+        uint8_t data[7];
+        uint8_t size;
+    };
+
     void sendSuccess(uint16_t opcode, uint16_t dst);
     void sendResponse(uint16_t opcode, uint16_t dst, const uint8_t *payload, uint8_t payloadLen);
+    void sendConfirm(FunctionPacket packet);
 
     // Current debounced "active" state of a channel (true = active,
     // i.e. contact is in its non-idle state per configured polarity).
@@ -83,7 +92,54 @@ public:
     bool isRisingEdge(uint8_t channel) const;
     bool isFallingEdge(uint8_t channel) const;
 
-    void handleInputEdge(uint8_t channel, bool state);
+    struct FunctionRunnerState
+    {
+        bool active = false;
+        bool functionExecuting = false;
+
+        uint8_t switchNumber = 0; // 0 invalid
+        uint8_t switchType = 0;
+        // bool isOn; // true = ON - false = OFF
+        bool state; // true = ON - false = OFF
+
+        uint8_t functionIndex = 0;
+        uint8_t functionEnd = 0;
+
+        uint8_t functionsPerUpdate = 3; // max flash slots examined per call (skips invalid ones)
+
+        // confirm tracking
+        bool waitingConfirm = false;
+        uint16_t expSrc = 0;
+        uint16_t expOp = 0;
+        uint32_t confirmStart = 0;
+
+        // retry
+        static constexpr uint8_t MAX_TRIES = 3;
+        static constexpr uint32_t TRY_WINDOW_MS = 500;
+        uint8_t tries = 0;
+        uint16_t pendingOp = 0;
+        uint16_t pendingDst = 0;
+        FunctionPacket pendingPacket{};
+    };
+    FunctionRunnerState functionRunnerState_;
+
+    enum class InputEdge : uint8_t
+    {
+        None,
+        Rising, // LOW -> HIGH
+        Falling // HIGH -> LOW
+    };
+
+    void handleSwitchOperation(uint8_t channel, InputEdge state);
+
+    void updateFunctionRunner();
+
+    void getKeyFunction(uint8_t *payload, uint8_t button, uint8_t state, uint8_t function);
+
+    uint16_t getOperationCode(uint8_t type);
+    uint8_t getOperationLen(uint8_t type);
+
+    uint8_t makeFunction(FunctionPacket &packet, uint8_t type, uint8_t state, const uint8_t *function);
 
     // --- Internal handlers (public so the C-style dispatch table in
     //     BusproDevice can call them; not intended for direct use) ---
@@ -124,9 +180,9 @@ public:
 private:
     static constexpr const char *FACTORY_NAME = "Zeller 4Z";
     static constexpr const char *HARDWARE_VERSION = "";
-    static constexpr const char *SOFTWARE_VERSION = "v0.6.0b " __DATE__;
+    static constexpr const char *SOFTWARE_VERSION = "v0.7.3 " __DATE__;
 
-    static constexpr uint32_t flashAddress = 60; // its the refrens address of data on memoryflash
+    static constexpr uint32_t flashAddress = 300; // its the refrens address of data on memoryflash
 
     using InfoStorageLayout = InputStorage<
         flashAddress, // Main sector index / reference address
@@ -144,10 +200,12 @@ private:
     uint8_t uid_[12];
     uint16_t devType_ = INPUT_TYPE; // 4Z device type per HDL spec
 
-    bool inputEnable_[INPUT_CHANNEL_COUNT] = {false};
+    uint8_t inputEnable_[INPUT_CHANNEL_COUNT] = {true, true, true, true};
     uint8_t inputOnDelay_[INPUT_CHANNEL_COUNT] = {0};
     uint8_t inputOffDelay_[INPUT_CHANNEL_COUNT] = {0};
     uint8_t inputType_[INPUT_CHANNEL_COUNT] = {0};
+
+    SwitchType switchTypes_[INPUT_CHANNEL_COUNT] = {};
 
     uint32_t statusReportIntervalMs_ = 1000;
     uint32_t lastStatusReportMs_ = 0;
@@ -209,4 +267,6 @@ private:
 
     void handleReadChannelFunctions(const BusproFrame &frame);
     void handleModifyChannelFunctions(const BusproFrame &frame);
+
+    void handleUniversalSwitch(const BusproFrame &frame);
 };
